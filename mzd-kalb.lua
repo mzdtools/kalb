@@ -1,5 +1,5 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.4 (GingerbreadGym + Squat Fix + LOG)
+-- MzD KALB script - Ultra-Void v5.5 (WeightUI Retry + HUD Stats LOG)
 -- =====================================================================
 
 local TARGET_FPS                 = 12
@@ -8,7 +8,7 @@ local DISABLE_3D_AT_START        = false -- Zet op true om 3D-rendering direct b
 local DEEP_RAM_STRIP             = true  -- Verwijdert ongebruikte 3D-assets (laat Store/Controllers heel)
 local USE_WATCHDOG_STATUS        = true  -- Schrijft heartbeat ("mzd_status.txt") voor MzDTools
 local USE_LUA_TELEPORT_RECONNECT = false -- Zet op false bij prive-servers (MzDTools doet reconnect!)
-local AUTO_TAP_ACTIVATE          = false -- false = laat barbell automatisch squaten zonder Activate()-spam!
+local AUTO_TAP_ACTIVATE          = false -- Zet op true als een barbell naast squaten ook taps nodig heeft
 
 if setfpscap then pcall(setfpscap, TARGET_FPS) end
 if not game:IsLoaded() then
@@ -57,7 +57,6 @@ local networkFolder = packagesFolder and (packagesFolder:FindFirstChild("Network
 local bonusRemote = networkFolder and networkFolder:FindFirstChild("rev_TaviMishkal")
 local weightEquipRemote = networkFolder and networkFolder:FindFirstChild("rev_WeightEquip")
 
--- rev_AnimData verwijderd uit deze lijst zodat squat/lift-animaties niet breken
 local COSMETIC_REMOTES = {
     "rev_VFX_UPD",
     "rev_WeatherUpdate",
@@ -295,14 +294,12 @@ local function findActiveGym()
     local debris = Workspace:FindFirstChild("Debris")
     if not debris then return nil end
 
-    -- Event gyms direct onder Workspace.Debris (zoals GingerbreadGym)
     for _, child in ipairs(debris:GetChildren()) do
         if child.Name ~= "GymMachine" and isGymName(child.Name) then
             return child
         end
     end
 
-    -- Klassieke Beach Gym onder Workspace.Debris.GymMachine
     local gm = debris:FindFirstChild("GymMachine")
     if gm then
         for _, child in ipairs(gm:GetChildren()) do
@@ -490,7 +487,6 @@ local function stripDeepUnusedAssets()
         if g then pcall(function() g:ClearAllChildren() end) end
     end
 
-    -- Store niet leeggooien i.v.m. StoreModuleUI crash in ClientLoader!
     local frames = pGui:FindFirstChild("Frames")
     if frames then
         for _, frameName in ipairs({"KickStylesFrame", "Index", "RockyStore"}) do
@@ -595,7 +591,7 @@ local function setupCleanVoidEnvironment()
 end
 
 -- =====================================================================
--- INVENTORY / EQUIP LOGICA (EERST INVENTORY UI, DAARNA BACKPACK FALLBACK)
+-- INVENTORY / EQUIP LOGICA (MET WEIGHTUI RETRY FIX)
 -- =====================================================================
 local toolCacheDirty = true
 local cachedEquippedTool = nil
@@ -670,6 +666,7 @@ local function getBackpackWeightTool()
     return bestTool, bestRank
 end
 
+-- Geeft (isUnlocked, equipBtnOrNilIfAlreadyEquipped) terug
 local function isWeightEntryUnlocked(entry)
     local lockObj = entry:FindFirstChild("Lock") or entry:FindFirstChild("Locked")
     if lockObj and lockObj:IsA("GuiObject") and lockObj.Visible then
@@ -691,12 +688,12 @@ local function isWeightEntryUnlocked(entry)
         end
 
         local eqBtn = btns:FindFirstChild("Equipped")
-        if eqBtn and eqBtn:IsA("GuiButton") then
-            if eqBtn.Visible then
-                return true, eqBtn
-            end
-            return false, nil
+        if eqBtn and eqBtn:IsA("GuiButton") and eqBtn.Visible then
+            -- Staat al als Equipped in de UI -> niet opnieuw klikken zodat hij niet unequipt!
+            return true, nil
         end
+
+        return false, nil
     end
 
     return true, nil
@@ -718,46 +715,30 @@ end
 
 local lastInventoryPull = 0
 local function requestWeightFromGame()
-    if tick() - lastInventoryPull < 2.0 then return false end
+    if tick() - lastInventoryPull < 1.5 then return false end
     lastInventoryPull = tick()
 
     local frames = pGui:FindFirstChild("Frames")
     local weightUI = frames and frames:FindFirstChild("WeightUI")
     local scroller = weightUI and weightUI:FindFirstChild("ScrollingFrame")
+    if not scroller then return false end
 
-    if scroller then
-        local fallbackName, fallbackBtn = nil, nil
-
-        for _, wName in ipairs(WEIGHT_PRIORITY) do
-            local entry = scroller:FindFirstChild(wName)
-            if entry then
-                local unlocked, btn = isWeightEntryUnlocked(entry)
-                if unlocked then
+    for _, wName in ipairs(WEIGHT_PRIORITY) do
+        local entry = scroller:FindFirstChild(wName)
+        if entry then
+            local unlocked, btn = isWeightEntryUnlocked(entry)
+            if unlocked then
+                if btn then
                     if weightEquipRemote then
                         pcall(function() weightEquipRemote:FireServer(wName) end)
                     end
-                    if btn then
-                        fireGuiButtonSignals(btn)
-                        pushDebugLog("EQUIP", "Inventory UI clicked: " .. wName)
-                    end
-                    return true
-                elseif not fallbackName then
-                    local btns = entry:FindFirstChild("Buttons")
-                    fallbackName = wName
-                    fallbackBtn = btns and (btns:FindFirstChild("Equip") or btns:FindFirstChild("Equipped"))
+                    fireGuiButtonSignals(btn)
+                    pushDebugLog("EQUIP", "Inventory UI clicked: " .. wName)
+                else
+                    pushDebugLog("EQUIP", "Inventory UI already equipped: " .. wName)
                 end
+                return true
             end
-        end
-
-        if fallbackName then
-            if weightEquipRemote then
-                pcall(function() weightEquipRemote:FireServer(fallbackName) end)
-            end
-            if fallbackBtn and fallbackBtn:IsA("GuiButton") then
-                fireGuiButtonSignals(fallbackBtn)
-                pushDebugLog("EQUIP", "Inventory fallback clicked: " .. fallbackName)
-            end
-            return true
         end
     end
 
@@ -771,6 +752,13 @@ local function stepAutoLift()
 
     local char = player.Character
     if not char then return end
+
+    if not triedUiBeforeTool then
+        if requestWeightFromGame() then
+            triedUiBeforeTool = true
+            lastEquipAttempt = tick() + 1.2
+        end
+    end
 
     if not toolCacheDirty and cachedEquippedTool and cachedEquippedTool.Parent == char then
         if AUTO_TAP_ACTIVATE then
@@ -789,14 +777,7 @@ local function stepAutoLift()
         cachedEquippedTool = nil
         toolCacheDirty = true
         setActiveWeightLabel(backpackTool.Name .. " (EQUIPPING)")
-
-        -- Probeer eerst via Inventory UI te equippen (zodat game squat-controller netjes start!)
-        if not triedUiBeforeTool then
-            triedUiBeforeTool = true
-            requestWeightFromGame()
-        end
-
-        if tick() - lastEquipAttempt >= 0.6 then
+        if tick() - lastEquipAttempt >= 0.8 then
             lastEquipAttempt = tick()
             pcall(function() hum:EquipTool(backpackTool) end)
             for _, desc in ipairs(backpackTool:GetDescendants()) do
@@ -1094,7 +1075,7 @@ local function teleportToGym(gymObj)
     end
 
     pulseTouchOnGym(char, gymObj)
-    pushDebugLog("GYM", "Teleported to " .. gymObj.Name)
+    pushDebugLog("GYM", "Teleported to " .. gymObj.Name .. " | touchParts=" .. tostring(#getGymTouchParts(gymObj)))
 
     task.spawn(function()
         if activeBeachGym == gymObj and hum and hum.Parent and hrp and hrp.Parent then
@@ -1584,6 +1565,18 @@ FooterStatsLabel.TextSize = 11
 FooterStatsLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
 local function runSnapshotDiagnostics()
+    local hud = pGui:FindFirstChild("HUD")
+    local bl = hud and hud:FindFirstChild("BottomLeft")
+    if bl then
+        local lbls = {}
+        for _, d in ipairs(bl:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text ~= "" then
+                table.insert(lbls, d.Name .. "=" .. d.Text)
+            end
+        end
+        if #lbls > 0 then pushDebugLog("HUD", table.concat(lbls, " | ")) end
+    end
+
     local debris = Workspace:FindFirstChild("Debris")
     local debKids = {}
     if debris then
@@ -1591,22 +1584,12 @@ local function runSnapshotDiagnostics()
     end
     pushDebugLog("DEBRIS", #debKids > 0 and table.concat(debKids, ", ") or "(leeg)")
 
-    local frames = pGui:FindFirstChild("Frames")
-    local frKids = {}
-    if frames then
-        for _, c in ipairs(frames:GetChildren()) do table.insert(frKids, c.Name) end
-    end
-    pushDebugLog("FRAMES", #frKids > 0 and table.concat(frKids, ", ") or "(geen)")
-
-    local attrs = player:GetAttributes()
-    local attrList = {}
-    for k, v in pairs(attrs) do table.insert(attrList, k .. "=" .. tostring(v)) end
-    if #attrList > 0 then pushDebugLog("ATTR", table.concat(attrList, " | ")) end
+    local lm = player:GetAttribute("liftMachine")
+    pushDebugLog("STAT", "liftMachine=" .. tostring(lm) .. " | GYM=" .. (activeBeachGym and activeBeachGym.Name or "none"))
 
     local char = player.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
     pushDebugLog("TOOL", tool and tool.Name or "Geen tool in Character")
-    pushDebugLog("GYM", activeBeachGym and activeBeachGym.Name or "Geen actieve gym")
 end
 
 LogToggleBtn.MouseButton1Click:Connect(function()
@@ -1867,7 +1850,7 @@ CloseBtn.MouseButton1Click:Connect(function()
 end)
 
 -- =====================================================================
--- WORLD, GUI & LIGHTING WATCHERS + OBLITERATE (MET GYM BESCHERMING)
+-- WORLD, GUI & LIGHTING WATCHERS + OBLITERATE
 -- =====================================================================
 local function stripAllGameGuis()
     pcall(function()
@@ -1908,8 +1891,11 @@ local function obliterateWorldNow()
     }
 
     for _, obj in ipairs(Workspace:GetChildren()) do
+        local ln = string.lower(obj.Name)
         if IGNORED_WORKSPACE_FOLDERS[obj.Name] then
             pcall(function() obj:ClearAllChildren() end)
+        elseif string.find(ln, "leaderboard", 1, true) then
+            -- laat leaderboard modellen met rust voor LeaderboardsController
         elseif not protectedRoots[obj.Name] and obj ~= char then
             pcall(function() obj:Destroy() end)
         end
@@ -1988,7 +1974,7 @@ table.insert(conns, Workspace.ChildAdded:Connect(function(obj)
     local name = obj.Name
     if name == "MzD_SafePlatform" or name == "Camera" or name == "Terrain"
         or name == "Players" or name == "Debris" or name == player.Name
-        or obj == player.Character then
+        or obj == player.Character or string.find(string.lower(name), "leaderboard", 1, true) then
         return
     end
     if IGNORED_WORKSPACE_FOLDERS[name] then
@@ -2045,7 +2031,7 @@ table.insert(conns, Lighting.ChildAdded:Connect(function(eff)
 end))
 
 -- =====================================================================
--- BACKGROUND LOOPS & DIRECT STARTEN (WACHT 1.5s VOOR CLIENTLOADER)
+-- BACKGROUND LOOPS & DIRECT STARTEN
 -- =====================================================================
 task.spawn(function()
     local lastLiftTick = 0
@@ -2091,7 +2077,6 @@ if AUTO_REJOIN_MINUTES and AUTO_REJOIN_MINUTES > 0 then
     end)
 end
 
--- Laat ClientLoader 1.5s netjes opstarten voordat we wereld & GUIs strippen
 task.delay(1.5, function()
     if isAlive and ScreenGui.Parent then
         obliterateWorldNow()
