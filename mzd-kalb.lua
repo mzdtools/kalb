@@ -1,12 +1,12 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.2 (Watchdog Heartbeat + Autoexec Verify)
+-- MzD KALB script - Ultra-Void v5.3 (Watchdog + Built-in Debug Console)
 -- =====================================================================
 
 local TARGET_FPS                 = 12    -- 12 FPS + 1 lift/frame = 12 lifts/sec (> 9/sec server cap)
 local AUTO_REJOIN_MINUTES        = 0     -- Watchdog op Windows regelt nu de 3-uur herstart
 local DISABLE_3D_AT_START        = false -- Zet op true om 3D-rendering direct bij opstarten uit te zetten
 local DEEP_RAM_STRIP             = true  -- Verwijdert ~25k+ ongebruikte 3D-assets & verborgen menu's
-local USE_WATCHDOG_STATUS        = true  -- Schrijft heartbeat ("mzd_status.txt") voor MzD-Watchdog.ps1
+local USE_WATCHDOG_STATUS        = true  -- Schrijft heartbeat ("mzd_status.txt") voor MzDTools
 local USE_LUA_TELEPORT_RECONNECT = false -- Zet op false bij prive-servers (Watchdog doet reconnect!)
 
 if setfpscap then pcall(setfpscap, TARGET_FPS) end
@@ -27,6 +27,8 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local TeleportService = game:GetService("TeleportService")
 local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
+local LogService = game:GetService("LogService")
+local ScriptContext = game:GetService("ScriptContext")
 
 local player = Players.LocalPlayer
 while not player do
@@ -37,7 +39,7 @@ local pGui = player:WaitForChild("PlayerGui")
 
 local function writeWatchdogStatus(val)
     if USE_WATCHDOG_STATUS and writefile then
-        pcall(writefile, "mzd_status.txt", tostring(val))
+        pcall(writefile, "mzd_status.txt", tostring(val) .. "|" .. tostring(player.Name))
     end
 end
 writeWatchdogStatus(os.time())
@@ -47,6 +49,7 @@ pcall(function()
     RunService:Set3dRenderingEnabled(render3dEnabled)
 end)
 
+-- Fix: wacht in de juiste parent-mappen (sharedFolder -> packagesFolder -> networkFolder)
 local sharedFolder = ReplicatedStorage:FindFirstChild("Shared") or ReplicatedStorage:WaitForChild("Shared", 10)
 local packagesFolder = sharedFolder and (sharedFolder:FindFirstChild("Packages") or sharedFolder:WaitForChild("Packages", 10))
 local networkFolder = packagesFolder and (packagesFolder:FindFirstChild("Network") or packagesFolder:WaitForChild("Network", 10))
@@ -134,7 +137,7 @@ local IGNORED_WORKSPACE_FOLDERS = {
 }
 
 -- =====================================================================
--- Status & Tellers
+-- Status, Tellers & Built-in Debug Logger
 -- =====================================================================
 local isAlive = true
 local autoLift = true
@@ -161,6 +164,23 @@ local myIdledConn = nil
 
 local Val2xLabel, Val5xLabel, Val10xLabel = nil, nil, nil
 local ValTotalLabel, ValGymLabel, ValMsLabel, FooterStatsLabel = nil, nil, nil, nil
+
+local debugLines = {}
+local ConsoleLabel = nil
+local function pushDebugLog(tag, msg)
+    local line = string.format("[%s] %s", tag, tostring(msg))
+    table.insert(debugLines, line)
+    if #debugLines > 75 then
+        table.remove(debugLines, 1)
+    end
+    local fullText = table.concat(debugLines, "\n")
+    if ConsoleLabel then
+        ConsoleLabel.Text = fullText
+    end
+    if writefile then
+        pcall(writefile, "mzd_debug.txt", fullText)
+    end
+end
 
 local function updateDashboard()
     if Val2xLabel then Val2xLabel.Text = tostring(count2x) end
@@ -193,7 +213,7 @@ local function safeDestroy(inst)
 end
 
 -- =====================================================================
--- MEMORY-SAFE PROPERTY-LOCK (MET CLEANUP BIJ SLUITEN)
+-- MEMORY-SAFE PROPERTY-LOCK
 -- =====================================================================
 local instanceLockConns = setmetatable({}, {__mode = "k"})
 local INVISIBLE_SEQ = NumberSequence.new(1)
@@ -217,7 +237,7 @@ local function lockProperty(inst, propName, targetValue)
 end
 
 -- =====================================================================
--- TRAININGSPLATFORM BEHEER (100% ONZICHTBAAR, WEL SOLIDE)
+-- TRAININGSPLATFORM BEHEER
 -- =====================================================================
 local function removeSafePlatform()
     local existingPad = Workspace:FindFirstChild("MzD_SafePlatform")
@@ -868,6 +888,7 @@ end
 
 table.insert(conns, GuiService.ErrorMessageChanged:Connect(function(msg)
     if msg and msg ~= "" then
+        pushDebugLog("DISC", msg)
         onDisconnectDetected(false)
     end
 end))
@@ -1026,6 +1047,7 @@ local function teleportToBeachGym(gymObj)
     end
 
     pulseTouchOnGym(char, gymObj)
+    pushDebugLog("GYM", "Teleported to Beach Gym")
 
     task.spawn(function()
         if activeBeachGym == gymObj and hum and hum.Parent and hrp and hrp.Parent then
@@ -1116,7 +1138,7 @@ table.insert(conns, player.CharacterAdded:Connect(function(newChar)
 end))
 
 -- =====================================================================
--- COMPACTE STATS HUD
+-- COMPACTE STATS HUD + BUILT-IN DIAGNOSTIC CONSOLE
 -- =====================================================================
 local guiWidth, guiHeight = 356, 254
 local NeonGreen    = Color3.fromRGB(0, 255, 145)
@@ -1197,19 +1219,117 @@ LogoTextM.TextColor3 = NeonGreen
 LogoTextM.TextSize = 14
 
 local TitleLabel = Instance.new("TextLabel", TopBar)
-TitleLabel.Size = UDim2.new(1, -198, 1, 0)
+TitleLabel.Size = UDim2.new(1, -228, 1, 0)
 TitleLabel.Position = UDim2.new(0, 56, 0, 0)
 TitleLabel.BackgroundTransparency = 1
 TitleLabel.Font = Enum.Font.GothamBlack
-TitleLabel.Text = "MzD KALB // VOID"
+TitleLabel.Text = "MzD KALB"
 TitleLabel.TextColor3 = TextPure
 TitleLabel.TextSize = 13
 TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
 TitleLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
+-- Console Frame (onder het hoofdvenster)
+local ConsoleFrame = Instance.new("Frame", GlowAura)
+ConsoleFrame.Size = UDim2.new(0, guiWidth, 0, 200)
+ConsoleFrame.Position = UDim2.new(0, 3, 0, guiHeight + 8)
+ConsoleFrame.BackgroundColor3 = DeepCyberBg
+ConsoleFrame.BorderSizePixel = 0
+ConsoleFrame.Visible = false
+Instance.new("UICorner", ConsoleFrame).CornerRadius = UDim.new(0, 10)
+
+local CnsStroke = Instance.new("UIStroke", ConsoleFrame)
+CnsStroke.Color = NeonGreen
+CnsStroke.Thickness = 1.5
+CnsStroke.Transparency = 0.2
+
+local CnsHeader = Instance.new("Frame", ConsoleFrame)
+CnsHeader.Size = UDim2.new(1, 0, 0, 28)
+CnsHeader.BackgroundColor3 = PanelCyberBg
+CnsHeader.BorderSizePixel = 0
+Instance.new("UICorner", CnsHeader).CornerRadius = UDim.new(0, 10)
+
+local CnsTitle = Instance.new("TextLabel", CnsHeader)
+CnsTitle.Size = UDim2.new(1, -130, 1, 0)
+CnsTitle.Position = UDim2.new(0, 10, 0, 0)
+CnsTitle.BackgroundTransparency = 1
+CnsTitle.Font = Enum.Font.GothamBlack
+CnsTitle.Text = "DEBUG CONSOLE"
+CnsTitle.TextColor3 = NeonGreen
+CnsTitle.TextSize = 11
+CnsTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local CopyLogBtn = Instance.new("TextButton", CnsHeader)
+CopyLogBtn.Size = UDim2.new(0, 54, 0, 20)
+CopyLogBtn.Position = UDim2.new(1, -114, 0.5, -10)
+CopyLogBtn.BackgroundColor3 = Color3.fromRGB(14, 120, 74)
+CopyLogBtn.Font = Enum.Font.GothamBlack
+CopyLogBtn.Text = "COPY"
+CopyLogBtn.TextColor3 = TextPure
+CopyLogBtn.TextSize = 10
+Instance.new("UICorner", CopyLogBtn).CornerRadius = UDim.new(0, 5)
+
+local ClearCnsBtn = Instance.new("TextButton", CnsHeader)
+ClearCnsBtn.Size = UDim2.new(0, 50, 0, 20)
+ClearCnsBtn.Position = UDim2.new(1, -56, 0.5, -10)
+ClearCnsBtn.BackgroundColor3 = Color3.fromRGB(35, 38, 37)
+ClearCnsBtn.Font = Enum.Font.GothamBlack
+ClearCnsBtn.Text = "CLEAR"
+ClearCnsBtn.TextColor3 = TextPure
+ClearCnsBtn.TextSize = 10
+Instance.new("UICorner", ClearCnsBtn).CornerRadius = UDim.new(0, 5)
+
+local CnsScroll = Instance.new("ScrollingFrame", ConsoleFrame)
+CnsScroll.Size = UDim2.new(1, -12, 1, -34)
+CnsScroll.Position = UDim2.new(0, 6, 0, 30)
+CnsScroll.BackgroundColor3 = Color3.fromRGB(4, 8, 7)
+CnsScroll.BorderSizePixel = 0
+CnsScroll.ScrollBarThickness = 5
+CnsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+CnsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+Instance.new("UICorner", CnsScroll).CornerRadius = UDim.new(0, 6)
+
+ConsoleLabel = Instance.new("TextLabel", CnsScroll)
+ConsoleLabel.Size = UDim2.new(1, -10, 0, 0)
+ConsoleLabel.Position = UDim2.new(0, 5, 0, 4)
+ConsoleLabel.BackgroundTransparency = 1
+ConsoleLabel.Font = Enum.Font.Code
+ConsoleLabel.Text = "Loading diagnostics..."
+ConsoleLabel.TextColor3 = Color3.fromRGB(190, 255, 225)
+ConsoleLabel.TextSize = 10
+ConsoleLabel.TextWrapped = true
+ConsoleLabel.TextXAlignment = Enum.TextXAlignment.Left
+ConsoleLabel.TextYAlignment = Enum.TextYAlignment.Top
+ConsoleLabel.AutomaticSize = Enum.AutomaticSize.Y
+
+CopyLogBtn.MouseButton1Click:Connect(function()
+    local txt = table.concat(debugLines, "\n")
+    if setclipboard then pcall(setclipboard, txt) end
+    if writefile then pcall(writefile, "mzd_debug.txt", txt) end
+    CopyLogBtn.Text = "OK!"
+    task.delay(1, function()
+        if CopyLogBtn and CopyLogBtn.Parent then CopyLogBtn.Text = "COPY" end
+    end)
+end)
+
+ClearCnsBtn.MouseButton1Click:Connect(function()
+    table.clear(debugLines)
+    ConsoleLabel.Text = ""
+end)
+
+local LogToggleBtn = Instance.new("TextButton", TopBar)
+LogToggleBtn.Size = UDim2.new(0, 38, 0, 28)
+LogToggleBtn.Position = UDim2.new(1, -168, 0.5, -14)
+LogToggleBtn.BackgroundColor3 = Color3.fromRGB(18, 42, 33)
+LogToggleBtn.Font = Enum.Font.GothamBlack
+LogToggleBtn.Text = "LOG"
+LogToggleBtn.TextColor3 = NeonGreen
+LogToggleBtn.TextSize = 10
+Instance.new("UICorner", LogToggleBtn).CornerRadius = UDim.new(0, 7)
+
 local Render3DBtn = Instance.new("TextButton", TopBar)
-Render3DBtn.Size = UDim2.new(0, 48, 0, 28)
-Render3DBtn.Position = UDim2.new(1, -134, 0.5, -14)
+Render3DBtn.Size = UDim2.new(0, 46, 0, 28)
+Render3DBtn.Position = UDim2.new(1, -126, 0.5, -14)
 Render3DBtn.BackgroundColor3 = render3dEnabled and Color3.fromRGB(14, 120, 74) or Color3.fromRGB(45, 45, 45)
 Render3DBtn.Font = Enum.Font.GothamBlack
 Render3DBtn.Text = render3dEnabled and "3D:AAN" or "3D:UIT"
@@ -1227,13 +1347,13 @@ Render3DBtn.MouseButton1Click:Connect(function()
 end)
 
 local ZoomBtn = Instance.new("TextButton", TopBar)
-ZoomBtn.Size = UDim2.new(0, 40, 0, 28)
-ZoomBtn.Position = UDim2.new(1, -82, 0.5, -14)
+ZoomBtn.Size = UDim2.new(0, 38, 0, 28)
+ZoomBtn.Position = UDim2.new(1, -76, 0.5, -14)
 ZoomBtn.BackgroundColor3 = Color3.fromRGB(18, 42, 33)
 ZoomBtn.Font = Enum.Font.GothamBlack
 ZoomBtn.Text = "1.0x"
 ZoomBtn.TextColor3 = NeonGreen
-ZoomBtn.TextSize = 11
+ZoomBtn.TextSize = 10
 Instance.new("UICorner", ZoomBtn).CornerRadius = UDim.new(0, 7)
 
 local zoomLevels = {1.0, 1.2, 1.35}
@@ -1246,8 +1366,8 @@ ZoomBtn.MouseButton1Click:Connect(function()
 end)
 
 local CloseBtn = Instance.new("TextButton", TopBar)
-CloseBtn.Size = UDim2.new(0, 28, 0, 28)
-CloseBtn.Position = UDim2.new(1, -36, 0.5, -14)
+CloseBtn.Size = UDim2.new(0, 26, 0, 28)
+CloseBtn.Position = UDim2.new(1, -34, 0.5, -14)
 CloseBtn.BackgroundColor3 = Color3.fromRGB(185, 35, 50)
 CloseBtn.Font = Enum.Font.GothamBlack
 CloseBtn.Text = "X"
@@ -1406,6 +1526,80 @@ FooterStatsLabel.Text = "WEIGHT: CHECKEN...  |  AFK: 0 [...]"
 FooterStatsLabel.TextColor3 = NeonGreen
 FooterStatsLabel.TextSize = 11
 FooterStatsLabel.TextTruncate = Enum.TextTruncate.AtEnd
+
+-- Diagnostics Helper
+local function runSnapshotDiagnostics()
+    local execName = identifyexecutor and identifyexecutor() or "?"
+    pushDebugLog("ENV", "Exec=" .. tostring(execName) .. " | getconn=" .. tostring(getconnections ~= nil) .. " | ft=" .. tostring(firetouchinterest ~= nil))
+    pushDebugLog("NET", "Shared=" .. tostring(sharedFolder ~= nil) .. " | Pkgs=" .. tostring(packagesFolder ~= nil) .. " | Net=" .. tostring(networkFolder ~= nil))
+    pushDebugLog("REM", "Bonus=" .. tostring(bonusRemote ~= nil) .. " | WeightEq=" .. tostring(weightEquipRemote ~= nil))
+
+    if networkFolder then
+        local remNames = {}
+        for _, ch in ipairs(networkFolder:GetChildren()) do
+            local ln = string.lower(ch.Name)
+            if string.find(ln, "lift") or string.find(ln, "train") or string.find(ln, "power") or string.find(ln, "kick") or string.find(ln, "weight") or string.find(ln, "gym") then
+                table.insert(remNames, ch.Name)
+            end
+        end
+        if #remNames > 0 then
+            pushDebugLog("REMS", table.concat(remNames, ", "))
+        end
+    end
+
+    local char = player.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if tool then
+        local kids = {}
+        for _, k in ipairs(tool:GetChildren()) do
+            table.insert(kids, k.Name .. "(" .. k.ClassName .. ")")
+        end
+        pushDebugLog("TOOL", tool.Name .. " -> " .. table.concat(kids, ", "))
+    else
+        pushDebugLog("TOOL", "Geen tool in Character")
+    end
+
+    local ls = player:FindFirstChild("leaderstats")
+    if ls then
+        local st = {}
+        for _, v in ipairs(ls:GetChildren()) do
+            if v:IsA("ValueBase") then table.insert(st, v.Name .. "=" .. tostring(v.Value)) end
+        end
+        pushDebugLog("STAT", table.concat(st, " | "))
+    end
+end
+
+LogToggleBtn.MouseButton1Click:Connect(function()
+    ConsoleFrame.Visible = not ConsoleFrame.Visible
+    LogToggleBtn.BackgroundColor3 = ConsoleFrame.Visible and Color3.fromRGB(14, 120, 74) or Color3.fromRGB(18, 42, 33)
+    if ConsoleFrame.Visible then
+        runSnapshotDiagnostics()
+    end
+end)
+
+pcall(function()
+    for _, item in ipairs(LogService:GetLogHistory()) do
+        if item.messageType == Enum.MessageType.MessageError or item.messageType == Enum.MessageType.MessageWarning then
+            local t = (item.messageType == Enum.MessageType.MessageError) and "ERR" or "WRN"
+            pushDebugLog(t, item.message)
+        end
+    end
+end)
+
+table.insert(conns, LogService.MessageOut:Connect(function(msg, mType)
+    if not isAlive then return end
+    if mType == Enum.MessageType.MessageError then
+        pushDebugLog("ERR", msg)
+    elseif mType == Enum.MessageType.MessageWarning then
+        pushDebugLog("WRN", msg)
+    end
+end))
+
+table.insert(conns, ScriptContext.Error:Connect(function(msg, trace, scr)
+    if not isAlive then return end
+    local sName = scr and scr.Name or "?"
+    pushDebugLog("LUA-ERR(" .. sName .. ")", msg)
+end))
 
 local dragging = false
 local activeDragInput = nil
@@ -1860,6 +2054,7 @@ obliterateWorldNow()
 task.delay(4, function()
     if isAlive and ScreenGui.Parent then
         stripDeepUnusedAssets()
+        runSnapshotDiagnostics()
     end
 end)
 refreshToolWatchers(player.Character)
