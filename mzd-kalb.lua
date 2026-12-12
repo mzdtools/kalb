@@ -1597,31 +1597,25 @@ local function runSnapshotDiagnostics()
     local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
     pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
 
-    -- Exacte onafgeronde waarde uit het geheugen uitlezen
     if getgc then
         pcall(function()
-            local shown = 0
+            local hits, seen = {}, {}
             for _, obj in ipairs(getgc(true)) do
                 if type(obj) == "table" then
-                    local hasMarker = rawget(obj, "Ascension") ~= nil or rawget(obj, "SnowPoints") ~= nil or rawget(obj, "AutoKick") ~= nil
-                    if hasMarker then
-                        local dump = {}
-                        for k, v in pairs(obj) do
-                            if type(k) == "string" and type(v) == "number" then
-                                local lk = string.lower(k)
-                                if string.find(lk, "kick", 1, true) or string.find(lk, "power", 1, true) or string.find(lk, "coin", 1, true) then
-                                    table.insert(dump, k .. "=" .. string.format("%.0f", v))
-                                end
+                    for k, v in next, obj do
+                        if type(k) == "string" and type(v) == "number" and v >= 1e14 and v <= 1e17 then
+                            local tag = k .. "=" .. string.format("%.0f", v)
+                            if not seen[tag] then
+                                seen[tag] = true
+                                table.insert(hits, tag)
+                                if #hits >= 6 then break end
                             end
-                        end
-                        if #dump > 0 then
-                            pushDebugLog("DATA", table.concat(dump, " | "))
-                            shown = shown + 1
-                            if shown >= 2 then break end
                         end
                     end
                 end
+                if #hits >= 6 then break end
             end
+            pushDebugLog("EXACT", #hits > 0 and table.concat(hits, " | ") or "Geen raw 1e14-1e17 gevonden")
         end)
     end
 
