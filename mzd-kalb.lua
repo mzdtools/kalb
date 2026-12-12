@@ -1,5 +1,5 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.7 (Auto Highest Power + Gym + LOG)
+-- MzD KALB script - Ultra-Void v5.8 (Zero-Error Strip + Auto Power + LOG)
 -- =====================================================================
 
 local TARGET_FPS                 = 60
@@ -92,7 +92,6 @@ local uiName = "MzD_KALB_HUD"
 local existing = (gethui and gethui():FindFirstChild(uiName)) or CoreGui:FindFirstChild(uiName)
 if existing then existing:Destroy() end
 
--- Fallback lijst (v5.7 leest voortaan automatisch echte Power/LayoutOrder uit WeightUI!)
 local WEIGHT_PRIORITY = {
     "Black Hole Barbell",
     "Big Jupiter",
@@ -281,6 +280,15 @@ local function isGymName(name)
     return string.find(string.lower(tostring(name)), "gym", 1, true) ~= nil
 end
 
+local function isProtectedRootObj(obj)
+    if not obj then return false end
+    local ln = string.lower(obj.Name)
+    if string.find(ln, "leaderboard", 1, true) or string.find(ln, "elf", 1, true) or string.find(ln, "elv", 1, true) then
+        return true
+    end
+    return false
+end
+
 local function isGymDescendant(inst)
     local debris = Workspace:FindFirstChild("Debris")
     if not debris or not inst or not inst:IsDescendantOf(debris) then return false end
@@ -401,7 +409,7 @@ local function disableVisualNoise(inst)
             return
         end
 
-        if isGymDescendant(inst) then
+        if isGymDescendant(inst) or inst:FindFirstAncestor("ElfTag") then
             if inst:IsA("BasePart") then
                 inst.Transparency = 1
                 inst.CastShadow = false
@@ -412,6 +420,20 @@ local function disableVisualNoise(inst)
                 inst.TextureId = ""
             end
             return
+        end
+
+        -- Verberg losse Elf/Leaderboard parts onzichtbaar zonder ze te slopen
+        if inst:IsA("BasePart") then
+            local anc = inst.Parent
+            while anc and anc ~= Workspace do
+                if isProtectedRootObj(anc) then
+                    inst.Transparency = 1
+                    inst.CastShadow = false
+                    lockProperty(inst, "Transparency", 1)
+                    return
+                end
+                anc = anc.Parent
+            end
         end
 
         local char = player.Character
@@ -457,6 +479,7 @@ local function disableUnneededClientExtras()
     end)
 end
 
+-- Schoont alléén 3D-asset mappen in ReplicatedStorage op (geen PlayerGui-children slopen -> 0 UI crashes!)
 local function stripDeepUnusedAssets()
     if not DEEP_RAM_STRIP then return end
 
@@ -465,7 +488,6 @@ local function stripDeepUnusedAssets()
         for _, name in ipairs({
             "JamesGym", "ShonGym", "MikiGym",
             "SpookyHouseKit", "SpookyHouseKit_v3",
-            "BoothSkinPreviews", "SkinTemplates",
             "LuckyBlocks", "VFX", "Event"
         }) do
             local folder = rsObjects:FindFirstChild(name)
@@ -476,22 +498,6 @@ local function stripDeepUnusedAssets()
     local eraAssets = ReplicatedStorage:FindFirstChild("EraTripAssets")
     if eraAssets then
         pcall(function() eraAssets:ClearAllChildren() end)
-    end
-
-    for _, guiName in ipairs({
-        "SeasonPass", "FallFrames", "MerchantGui",
-        "SkillTree", "MailGui", "FallUpgrades"
-    }) do
-        local g = pGui:FindFirstChild(guiName)
-        if g then pcall(function() g:ClearAllChildren() end) end
-    end
-
-    local frames = pGui:FindFirstChild("Frames")
-    if frames then
-        for _, frameName in ipairs({"KickStylesFrame", "Index", "RockyStore"}) do
-            local f = frames:FindFirstChild(frameName)
-            if f then pcall(function() f:ClearAllChildren() end) end
-        end
     end
 end
 
@@ -666,7 +672,6 @@ local function getBackpackWeightTool()
 end
 
 local function isWeightEntryUnlocked(entry)
-    -- Alleen echte gewicht-kaarten hebben een Buttons-map (negeer lege spacer Frames!)
     local btns = entry:FindFirstChild("Buttons")
     if not btns then return false, nil end
 
@@ -1594,6 +1599,16 @@ local function runSnapshotDiagnostics()
     local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
     pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
 
+    for _, ch in ipairs(player:GetChildren()) do
+        if ch:IsA("Folder") or ch.Name == "Data" or ch.Name == "Stats" then
+            for _, v in ipairs(ch:GetChildren()) do
+                if v:IsA("ValueBase") and string.find(string.lower(v.Name), "kick", 1, true) then
+                    pushDebugLog("RAW", ch.Name .. "." .. v.Name .. "=" .. tostring(v.Value))
+                end
+            end
+        end
+    end
+
     local frames = pGui:FindFirstChild("Frames")
     local wui = frames and frames:FindFirstChild("WeightUI")
     local scroller = wui and wui:FindFirstChild("ScrollingFrame")
@@ -1910,11 +1925,10 @@ local function obliterateWorldNow()
     }
 
     for _, obj in ipairs(Workspace:GetChildren()) do
-        local ln = string.lower(obj.Name)
         if IGNORED_WORKSPACE_FOLDERS[obj.Name] then
             pcall(function() obj:ClearAllChildren() end)
-        elseif string.find(ln, "leaderboard", 1, true) then
-            -- bewaar leaderboards voor controller
+        elseif isProtectedRootObj(obj) then
+            -- bewaar leaderboards / elven (alleen visueel onzichtbaar)
         elseif not protectedRoots[obj.Name] and obj ~= char then
             pcall(function() obj:Destroy() end)
         end
@@ -1938,7 +1952,7 @@ local function obliterateWorldNow()
                         pcall(function() gmChild:Destroy() end)
                     end
                 end
-            elseif not isGymName(dChild.Name) then
+            elseif not isGymName(dChild.Name) and not isProtectedRootObj(dChild) then
                 pcall(function() dChild:Destroy() end)
             end
         end
@@ -1977,7 +1991,7 @@ local function isInsideIgnoredRoot(desc)
             dChild = dChild.Parent
         end
         if not dChild then return false end
-        if isGymName(dChild.Name) then return false end
+        if isGymName(dChild.Name) or isProtectedRootObj(dChild) then return false end
         if dChild.Name ~= "GymMachine" then return true end
         local gmChild = desc
         while gmChild and gmChild.Parent ~= dChild do
@@ -1993,7 +2007,7 @@ table.insert(conns, Workspace.ChildAdded:Connect(function(obj)
     local name = obj.Name
     if name == "MzD_SafePlatform" or name == "Camera" or name == "Terrain"
         or name == "Players" or name == "Debris" or name == player.Name
-        or obj == player.Character or string.find(string.lower(name), "leaderboard", 1, true) then
+        or obj == player.Character or isProtectedRootObj(obj) then
         return
     end
     if IGNORED_WORKSPACE_FOLDERS[name] then
@@ -2015,7 +2029,7 @@ table.insert(conns, Workspace.DescendantAdded:Connect(function(desc)
             elseif pName == "Players" and desc.Name ~= player.Name then
                 safeDestroy(desc)
                 return
-            elseif pName == "Debris" and desc.Name ~= "GymMachine" and not isGymName(desc.Name) then
+            elseif pName == "Debris" and desc.Name ~= "GymMachine" and not isGymName(desc.Name) and not isProtectedRootObj(desc) then
                 safeDestroy(desc)
                 return
             end
@@ -2093,12 +2107,13 @@ if AUTO_REJOIN_MINUTES and AUTO_REJOIN_MINUTES > 0 then
     end)
 end
 
-task.delay(1.5, function()
+-- Wacht iets langer (3s) tot ClientLoader alle UIs schoon heeft opgestart
+task.delay(3.0, function()
     if isAlive and ScreenGui.Parent then
         obliterateWorldNow()
     end
 end)
-task.delay(4.5, function()
+task.delay(5.5, function()
     if isAlive and ScreenGui.Parent then
         stripDeepUnusedAssets()
         runSnapshotDiagnostics()
