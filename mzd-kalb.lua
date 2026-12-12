@@ -1,5 +1,5 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.9 (Exact Unrounded KickPower Logger)
+-- MzD KALB script - Ultra-Void v5.9 (Complete Clean Build + EXACT Logger)
 -- =====================================================================
 
 local TARGET_FPS                 = 60
@@ -593,9 +593,6 @@ local function setupCleanVoidEnvironment()
     end)
 end
 
--- =====================================================================
--- DYNAMISCHE INVENTORY / EQUIP LOGICA
--- =====================================================================
 local toolCacheDirty = true
 local cachedEquippedTool = nil
 
@@ -819,9 +816,6 @@ local function stepAutoLift()
     end
 end
 
--- =====================================================================
--- SILENT ANTI-AFK SYSTEEM + WATCHDOG HEARTBEAT
--- =====================================================================
 local triggerAfkPulse
 local isPulsingAfk = false
 
@@ -975,9 +969,6 @@ task.spawn(function()
     end
 end)
 
--- =====================================================================
--- GYM TELEPORT & VISUAL-STRIP
--- =====================================================================
 local function getGymTargetCFrame(gymObj, char)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1577,25 +1568,6 @@ FooterStatsLabel.Text = "WEIGHT: CHECKEN...  |  AFK: 0 [...]"
 FooterStatsLabel.TextColor3 = NeonGreen
 FooterStatsLabel.TextSize = 11
 FooterStatsLabel.TextTruncate = Enum.TextTruncate.AtEnd
-
-local function runSnapshotDiagnostics()
-    local hud = pGui:FindFirstChild("HUD")
-    local bl = hud and hud:FindFirstChild("BottomLeft")
-    local curKickTxt = "?"
-    if bl then
-        for _, d in ipairs(bl:GetDescendants()) do
-            if d:IsA("TextLabel") and string.find(d.Text, "Kick Power", 1, true) then
-                curKickTxt = d.Text
-                break
-            end
-        end
-    end
-    if not startPowerText and curKickTxt ~= "?" then
-        startPowerText = curKickTxt
-        startPowerTick = tick()
-    end
-    local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
-    pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
 
 local function runSnapshotDiagnostics()
     local hud = pGui:FindFirstChild("HUD")
