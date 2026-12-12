@@ -1,5 +1,5 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.8 (Zero-Error Strip + Auto Power + LOG)
+-- MzD KALB script - Ultra-Void v5.9 (Exact Unrounded KickPower Logger)
 -- =====================================================================
 
 local TARGET_FPS                 = 60
@@ -422,7 +422,6 @@ local function disableVisualNoise(inst)
             return
         end
 
-        -- Verberg losse Elf/Leaderboard parts onzichtbaar zonder ze te slopen
         if inst:IsA("BasePart") then
             local anc = inst.Parent
             while anc and anc ~= Workspace do
@@ -479,7 +478,6 @@ local function disableUnneededClientExtras()
     end)
 end
 
--- Schoont alléén 3D-asset mappen in ReplicatedStorage op (geen PlayerGui-children slopen -> 0 UI crashes!)
 local function stripDeepUnusedAssets()
     if not DEEP_RAM_STRIP then return end
 
@@ -596,7 +594,7 @@ local function setupCleanVoidEnvironment()
 end
 
 -- =====================================================================
--- DYNAMISCHE INVENTORY / EQUIP LOGICA (OP ECHTE POWER / LAYOUTORDER)
+-- DYNAMISCHE INVENTORY / EQUIP LOGICA
 -- =====================================================================
 local toolCacheDirty = true
 local cachedEquippedTool = nil
@@ -1599,37 +1597,43 @@ local function runSnapshotDiagnostics()
     local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
     pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
 
-    for _, ch in ipairs(player:GetChildren()) do
-        if ch:IsA("Folder") or ch.Name == "Data" or ch.Name == "Stats" then
-            for _, v in ipairs(ch:GetChildren()) do
-                if v:IsA("ValueBase") and string.find(string.lower(v.Name), "kick", 1, true) then
-                    pushDebugLog("RAW", ch.Name .. "." .. v.Name .. "=" .. tostring(v.Value))
+    -- Exacte onafgeronde waarde uit het geheugen uitlezen
+    if getgc then
+        pcall(function()
+            local shown = 0
+            for _, obj in ipairs(getgc(true)) do
+                if type(obj) == "table" then
+                    local hasMarker = rawget(obj, "Ascension") ~= nil or rawget(obj, "SnowPoints") ~= nil or rawget(obj, "AutoKick") ~= nil
+                    if hasMarker then
+                        local dump = {}
+                        for k, v in pairs(obj) do
+                            if type(k) == "string" and type(v) == "number" then
+                                local lk = string.lower(k)
+                                if string.find(lk, "kick", 1, true) or string.find(lk, "power", 1, true) or string.find(lk, "coin", 1, true) then
+                                    table.insert(dump, k .. "=" .. string.format("%.0f", v))
+                                end
+                            end
+                        end
+                        if #dump > 0 then
+                            pushDebugLog("DATA", table.concat(dump, " | "))
+                            shown = shown + 1
+                            if shown >= 2 then break end
+                        end
+                    end
                 end
             end
-        end
-    end
-
-    local frames = pGui:FindFirstChild("Frames")
-    local wui = frames and frames:FindFirstChild("WeightUI")
-    local scroller = wui and wui:FindFirstChild("ScrollingFrame")
-    if scroller then
-        local wList = {}
-        for _, entry in ipairs(scroller:GetChildren()) do
-            if entry:IsA("GuiObject") then
-                local unlocked, btn = isWeightEntryUnlocked(entry)
-                if unlocked then
-                    table.insert(wList, string.format("%s(lo=%d%s)", entry.Name, entry.LayoutOrder, btn == nil and ",EQ" or ""))
-                end
-            end
-        end
-        if #wList > 0 then pushDebugLog("WEIGHTS", table.concat(wList, " | ")) end
+        end)
     end
 
     local char = player.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
-    local asc = player:GetAttribute("Ascension")
-    local lm = player:GetAttribute("liftMachine")
-    pushDebugLog("INFO", "Tool=" .. (tool and tool.Name or "none") .. " | Asc=" .. tostring(asc) .. " | liftMachine=" .. tostring(lm) .. " | Gym=" .. (activeBeachGym and activeBeachGym.Name or "none"))
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local animCnt = 0
+    if hum then
+        local animator = hum:FindFirstChildOfClass("Animator") or hum
+        pcall(function() animCnt = #animator:GetPlayingAnimationTracks() end)
+    end
+    pushDebugLog("HUD-CNT", "Claims=" .. tostring(totalBonusCount) .. " | GymTP=" .. tostring(gymTpCount) .. " | Anims=" .. tostring(animCnt) .. " | Tool=" .. (tool and tool.Name or "none"))
 end
 
 LogToggleBtn.MouseButton1Click:Connect(function()
@@ -2107,7 +2111,6 @@ if AUTO_REJOIN_MINUTES and AUTO_REJOIN_MINUTES > 0 then
     end)
 end
 
--- Wacht iets langer (3s) tot ClientLoader alle UIs schoon heeft opgestart
 task.delay(3.0, function()
     if isAlive and ScreenGui.Parent then
         obliterateWorldNow()
