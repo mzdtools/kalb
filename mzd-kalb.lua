@@ -1,14 +1,14 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.5 (WeightUI Retry + HUD Stats LOG)
+-- MzD KALB script - Ultra-Void v5.6 (60 FPS Test + Weights Dump + Gain Timer)
 -- =====================================================================
 
-local TARGET_FPS                 = 12
-local AUTO_REJOIN_MINUTES        = 0     -- MzDTools.exe op Windows regelt de 3-uur herstart
-local DISABLE_3D_AT_START        = false -- Zet op true om 3D-rendering direct bij opstarten uit te zetten
-local DEEP_RAM_STRIP             = true  -- Verwijdert ongebruikte 3D-assets (laat Store/Controllers heel)
-local USE_WATCHDOG_STATUS        = true  -- Schrijft heartbeat ("mzd_status.txt") voor MzDTools
-local USE_LUA_TELEPORT_RECONNECT = false -- Zet op false bij prive-servers (MzDTools doet reconnect!)
-local AUTO_TAP_ACTIVATE          = false -- Zet op true als een barbell naast squaten ook taps nodig heeft
+local TARGET_FPS                 = 60    -- Test op 60 FPS om uit te sluiten dat 12 FPS squats afremt!
+local AUTO_REJOIN_MINUTES        = 0
+local DISABLE_3D_AT_START        = false
+local DEEP_RAM_STRIP             = true
+local USE_WATCHDOG_STATUS        = true
+local USE_LUA_TELEPORT_RECONNECT = false
+local AUTO_TAP_ACTIVATE          = false
 
 if setfpscap then pcall(setfpscap, TARGET_FPS) end
 if not game:IsLoaded() then
@@ -92,19 +92,17 @@ local uiName = "MzD_KALB_HUD"
 local existing = (gethui and gethui():FindFirstChild(uiName)) or CoreGui:FindFirstChild(uiName)
 if existing then existing:Destroy() end
 
--- =====================================================================
--- Officiële Gewichten (gesorteerd van sterkst naar zwakst)
--- =====================================================================
+-- Elephant Plate nu boven Cosmic Barbell (straks zien we via [WEIGHTS] de exacte shop-volgorde!)
 local WEIGHT_PRIORITY = {
     "Black Hole Barbell",
     "Big Jupiter",
     "Planet Barbell",
-    "Cosmic Barbell",
+    "Elephant Plate",
     "Neon Pulse",
     "Heaven Plate",
     "Giant Gold Star Barbell",
     "Mega Golden Barbell",
-    "Elephant Plate",
+    "Cosmic Barbell",
     "Lucky Block Barbell",
     "Emerald Barbell",
     "Ice Barbell",
@@ -135,9 +133,6 @@ local IGNORED_WORKSPACE_FOLDERS = {
     ["KickUpgrades"] = true
 }
 
--- =====================================================================
--- Status, Tellers & Built-in Debug Logger
--- =====================================================================
 local isAlive = true
 local autoLift = true
 local autoBonus = true
@@ -155,6 +150,9 @@ local lastSpawnTick = tick()
 local lastEngineInputTick = 0
 local idledHookedCount = 0
 
+local startPowerText = nil
+local startPowerTick = nil
+
 local conns = {}
 local gymWatchConns = {}
 local containerWatchConns = {}
@@ -169,7 +167,7 @@ local ConsoleLabel = nil
 local function pushDebugLog(tag, msg)
     local line = string.format("[%s] %s", tag, tostring(msg))
     table.insert(debugLines, line)
-    if #debugLines > 85 then
+    if #debugLines > 95 then
         table.remove(debugLines, 1)
     end
     local fullText = table.concat(debugLines, "\n")
@@ -211,9 +209,6 @@ local function safeDestroy(inst)
     end)
 end
 
--- =====================================================================
--- MEMORY-SAFE PROPERTY-LOCK
--- =====================================================================
 local instanceLockConns = setmetatable({}, {__mode = "k"})
 local INVISIBLE_SEQ = NumberSequence.new(1)
 local ZERO_SEQ = NumberSequence.new(0)
@@ -235,9 +230,6 @@ local function lockProperty(inst, propName, targetValue)
     end)
 end
 
--- =====================================================================
--- TRAININGSPLATFORM BEHEER
--- =====================================================================
 local function removeSafePlatform()
     local existingPad = Workspace:FindFirstChild("MzD_SafePlatform")
     if existingPad then existingPad:Destroy() end
@@ -272,9 +264,6 @@ local function spawnPlatformUnderPlayer(char)
     return safePad
 end
 
--- =====================================================================
--- GYM DETECTIE (BEACH GYM + GINGERBREADGYM / EVENT GYMS)
--- =====================================================================
 local function isGymName(name)
     return string.find(string.lower(tostring(name)), "gym", 1, true) ~= nil
 end
@@ -311,9 +300,6 @@ local function findActiveGym()
     return nil
 end
 
--- =====================================================================
--- TOTALE WERELD-, VFX-, TOOL-, GYM- & RAM-SLOOP
--- =====================================================================
 local function hasVfxKeyword(name)
     local lower = string.lower(name)
     for _, kw in ipairs(VFX_NAME_KEYWORDS) do
@@ -591,7 +577,7 @@ local function setupCleanVoidEnvironment()
 end
 
 -- =====================================================================
--- INVENTORY / EQUIP LOGICA (MET WEIGHTUI RETRY FIX)
+-- INVENTORY / EQUIP LOGICA
 -- =====================================================================
 local toolCacheDirty = true
 local cachedEquippedTool = nil
@@ -666,7 +652,6 @@ local function getBackpackWeightTool()
     return bestTool, bestRank
 end
 
--- Geeft (isUnlocked, equipBtnOrNilIfAlreadyEquipped) terug
 local function isWeightEntryUnlocked(entry)
     local lockObj = entry:FindFirstChild("Lock") or entry:FindFirstChild("Locked")
     if lockObj and lockObj:IsA("GuiObject") and lockObj.Visible then
@@ -689,7 +674,6 @@ local function isWeightEntryUnlocked(entry)
 
         local eqBtn = btns:FindFirstChild("Equipped")
         if eqBtn and eqBtn:IsA("GuiButton") and eqBtn.Visible then
-            -- Staat al als Equipped in de UI -> niet opnieuw klikken zodat hij niet unequipt!
             return true, nil
         end
 
@@ -1567,29 +1551,49 @@ FooterStatsLabel.TextTruncate = Enum.TextTruncate.AtEnd
 local function runSnapshotDiagnostics()
     local hud = pGui:FindFirstChild("HUD")
     local bl = hud and hud:FindFirstChild("BottomLeft")
+    local curKickTxt = "?"
     if bl then
-        local lbls = {}
         for _, d in ipairs(bl:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Text ~= "" then
-                table.insert(lbls, d.Name .. "=" .. d.Text)
+            if d:IsA("TextLabel") and string.find(d.Text, "Kick Power", 1, true) then
+                curKickTxt = d.Text
+                break
             end
         end
-        if #lbls > 0 then pushDebugLog("HUD", table.concat(lbls, " | ")) end
     end
-
-    local debris = Workspace:FindFirstChild("Debris")
-    local debKids = {}
-    if debris then
-        for _, c in ipairs(debris:GetChildren()) do table.insert(debKids, c.Name) end
+    if not startPowerText and curKickTxt ~= "?" then
+        startPowerText = curKickTxt
+        startPowerTick = tick()
     end
-    pushDebugLog("DEBRIS", #debKids > 0 and table.concat(debKids, ", ") or "(leeg)")
+    local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
+    pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
 
-    local lm = player:GetAttribute("liftMachine")
-    pushDebugLog("STAT", "liftMachine=" .. tostring(lm) .. " | GYM=" .. (activeBeachGym and activeBeachGym.Name or "none"))
+    local frames = pGui:FindFirstChild("Frames")
+    local wui = frames and frames:FindFirstChild("WeightUI")
+    local scroller = wui and wui:FindFirstChild("ScrollingFrame")
+    if scroller then
+        local wList = {}
+        for _, entry in ipairs(scroller:GetChildren()) do
+            if entry:IsA("GuiObject") then
+                local unlocked, btn = isWeightEntryUnlocked(entry)
+                if unlocked then
+                    local txts = {}
+                    for _, d in ipairs(entry:GetDescendants()) do
+                        if d:IsA("TextLabel") and d.Text ~= "" and d.Name ~= "Title" then
+                            table.insert(txts, d.Text)
+                        end
+                    end
+                    table.insert(wList, string.format("%s(lo=%d%s)[%s]", entry.Name, entry.LayoutOrder, btn == nil and ",EQ" or "", table.concat(txts, "/")))
+                end
+            end
+        end
+        if #wList > 0 then pushDebugLog("WEIGHTS", table.concat(wList, " | ")) end
+    end
 
     local char = player.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
-    pushDebugLog("TOOL", tool and tool.Name or "Geen tool in Character")
+    local asc = player:GetAttribute("Ascension")
+    local lm = player:GetAttribute("liftMachine")
+    pushDebugLog("INFO", "Tool=" .. (tool and tool.Name or "none") .. " | Asc=" .. tostring(asc) .. " | liftMachine=" .. tostring(lm) .. " | Gym=" .. (activeBeachGym and activeBeachGym.Name or "none"))
 end
 
 LogToggleBtn.MouseButton1Click:Connect(function()
@@ -1660,9 +1664,6 @@ table.insert(conns, UserInputService.InputEnded:Connect(function(input)
     end
 end))
 
--- =====================================================================
--- HYBRID BONUS CLAIMER + MEMORY-SAFE WATCHER
--- =====================================================================
 local function clickScreenAtButton(btn)
     pcall(function()
         if not btn or not btn.Parent then return end
@@ -1849,9 +1850,6 @@ CloseBtn.MouseButton1Click:Connect(function()
     ScreenGui:Destroy()
 end)
 
--- =====================================================================
--- WORLD, GUI & LIGHTING WATCHERS + OBLITERATE
--- =====================================================================
 local function stripAllGameGuis()
     pcall(function()
         StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
@@ -1895,7 +1893,7 @@ local function obliterateWorldNow()
         if IGNORED_WORKSPACE_FOLDERS[obj.Name] then
             pcall(function() obj:ClearAllChildren() end)
         elseif string.find(ln, "leaderboard", 1, true) then
-            -- laat leaderboard modellen met rust voor LeaderboardsController
+            -- bewaar leaderboards voor controller
         elseif not protectedRoots[obj.Name] and obj ~= char then
             pcall(function() obj:Destroy() end)
         end
@@ -2030,9 +2028,6 @@ table.insert(conns, Lighting.ChildAdded:Connect(function(eff)
     end
 end))
 
--- =====================================================================
--- BACKGROUND LOOPS & DIRECT STARTEN
--- =====================================================================
 task.spawn(function()
     local lastLiftTick = 0
     while isAlive and ScreenGui.Parent do
