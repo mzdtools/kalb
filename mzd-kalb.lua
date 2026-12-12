@@ -1,13 +1,13 @@
 -- =====================================================================
--- MzD KALB script - Ultra-Void v5.6 (60 FPS Test + Weights Dump + Gain Timer)
+-- MzD KALB script - Ultra-Void v5.7 (Auto Highest Power + Gym + LOG)
 -- =====================================================================
 
-local TARGET_FPS                 = 60    -- Test op 60 FPS om uit te sluiten dat 12 FPS squats afremt!
-local AUTO_REJOIN_MINUTES        = 0
-local DISABLE_3D_AT_START        = false
+local TARGET_FPS                 = 60
+local AUTO_REJOIN_MINUTES        = 0     -- MzDTools.exe op Windows regelt de 3-uur herstart
+local DISABLE_3D_AT_START        = false -- Zet op true om 3D-rendering direct bij opstarten uit te zetten
 local DEEP_RAM_STRIP             = true
-local USE_WATCHDOG_STATUS        = true
-local USE_LUA_TELEPORT_RECONNECT = false
+local USE_WATCHDOG_STATUS        = true  -- Schrijft heartbeat ("mzd_status.txt") voor MzDTools
+local USE_LUA_TELEPORT_RECONNECT = false -- Zet op false bij prive-servers (MzDTools doet reconnect!)
 local AUTO_TAP_ACTIVATE          = false
 
 if setfpscap then pcall(setfpscap, TARGET_FPS) end
@@ -92,7 +92,7 @@ local uiName = "MzD_KALB_HUD"
 local existing = (gethui and gethui():FindFirstChild(uiName)) or CoreGui:FindFirstChild(uiName)
 if existing then existing:Destroy() end
 
--- Elephant Plate nu boven Cosmic Barbell (straks zien we via [WEIGHTS] de exacte shop-volgorde!)
+-- Fallback lijst (v5.7 leest voortaan automatisch echte Power/LayoutOrder uit WeightUI!)
 local WEIGHT_PRIORITY = {
     "Black Hole Barbell",
     "Big Jupiter",
@@ -118,6 +118,19 @@ local WEIGHT_PRIORITY = {
 local WEIGHT_LOOKUP = {}
 for rank, wName in ipairs(WEIGHT_PRIORITY) do
     WEIGHT_LOOKUP[string.lower(wName)] = rank
+end
+local DYNAMIC_POWER = {}
+
+local function getToolPowerScore(toolName)
+    local key = string.lower(tostring(toolName))
+    if DYNAMIC_POWER[key] then
+        return DYNAMIC_POWER[key]
+    end
+    local rank = WEIGHT_LOOKUP[key]
+    if rank then
+        return (100 - rank)
+    end
+    return 0
 end
 
 local VFX_NAME_KEYWORDS = {
@@ -577,7 +590,7 @@ local function setupCleanVoidEnvironment()
 end
 
 -- =====================================================================
--- INVENTORY / EQUIP LOGICA
+-- DYNAMISCHE INVENTORY / EQUIP LOGICA (OP ECHTE POWER / LAYOUTORDER)
 -- =====================================================================
 local toolCacheDirty = true
 local cachedEquippedTool = nil
@@ -620,67 +633,66 @@ local function refreshToolWatchers(char)
 end
 
 local function getEquippedWeightTool(char)
-    if not char then return nil, 999 end
+    if not char then return nil, 0 end
     local bestTool = nil
-    local bestRank = 999
+    local bestScore = 0
     for _, item in ipairs(char:GetChildren()) do
         if item:IsA("Tool") then
-            local rank = WEIGHT_LOOKUP[string.lower(item.Name)]
-            if rank and rank < bestRank then
-                bestRank = rank
+            local sc = getToolPowerScore(item.Name)
+            if sc > bestScore then
+                bestScore = sc
                 bestTool = item
             end
         end
     end
-    return bestTool, bestRank
+    return bestTool, bestScore
 end
 
 local function getBackpackWeightTool()
     local backpack = player:FindFirstChildOfClass("Backpack")
-    if not backpack then return nil, 999 end
+    if not backpack then return nil, 0 end
     local bestTool = nil
-    local bestRank = 999
+    local bestScore = 0
     for _, item in ipairs(backpack:GetChildren()) do
         if item:IsA("Tool") then
-            local rank = WEIGHT_LOOKUP[string.lower(item.Name)]
-            if rank and rank < bestRank then
-                bestRank = rank
+            local sc = getToolPowerScore(item.Name)
+            if sc > bestScore then
+                bestScore = sc
                 bestTool = item
             end
         end
     end
-    return bestTool, bestRank
+    return bestTool, bestScore
 end
 
 local function isWeightEntryUnlocked(entry)
+    -- Alleen echte gewicht-kaarten hebben een Buttons-map (negeer lege spacer Frames!)
+    local btns = entry:FindFirstChild("Buttons")
+    if not btns then return false, nil end
+
     local lockObj = entry:FindFirstChild("Lock") or entry:FindFirstChild("Locked")
     if lockObj and lockObj:IsA("GuiObject") and lockObj.Visible then
         return false, nil
     end
 
-    local btns = entry:FindFirstChild("Buttons")
-    if btns then
-        for _, lockBtnName in ipairs({"Buy", "Purchase", "Unlock", "Lock", "Locked"}) do
-            local b = btns:FindFirstChild(lockBtnName)
-            if b and b:IsA("GuiObject") and b.Visible then
-                return false, nil
-            end
+    for _, lockBtnName in ipairs({"Buy", "Purchase", "Unlock", "Lock", "Locked"}) do
+        local b = btns:FindFirstChild(lockBtnName)
+        if b and b:IsA("GuiObject") and b.Visible then
+            return false, nil
         end
-
-        local equipBtn = btns:FindFirstChild("Equip")
-        if equipBtn and equipBtn:IsA("GuiButton") and equipBtn.Visible then
-            return true, equipBtn
-        end
-
-        local eqBtn = btns:FindFirstChild("Equipped")
-        if eqBtn and eqBtn:IsA("GuiButton") and eqBtn.Visible then
-            return true, nil
-        end
-
-        return false, nil
     end
 
-    return true, nil
+    local equipBtn = btns:FindFirstChild("Equip")
+    if equipBtn and equipBtn:IsA("GuiButton") and equipBtn.Visible then
+        return true, equipBtn
+    end
+
+    local eqBtn = btns:FindFirstChild("Equipped")
+    if eqBtn and eqBtn:IsA("GuiButton") and eqBtn.Visible then
+        return true, nil
+    end
+
+    return false, nil
 end
 
 local function fireGuiButtonSignals(btn)
@@ -707,23 +719,38 @@ local function requestWeightFromGame()
     local scroller = weightUI and weightUI:FindFirstChild("ScrollingFrame")
     if not scroller then return false end
 
-    for _, wName in ipairs(WEIGHT_PRIORITY) do
-        local entry = scroller:FindFirstChild(wName)
-        if entry then
+    local bestName, bestBtn, bestPwr = nil, nil, -1
+
+    for _, entry in ipairs(scroller:GetChildren()) do
+        if entry:IsA("GuiObject") then
             local unlocked, btn = isWeightEntryUnlocked(entry)
             if unlocked then
-                if btn then
-                    if weightEquipRemote then
-                        pcall(function() weightEquipRemote:FireServer(wName) end)
-                    end
-                    fireGuiButtonSignals(btn)
-                    pushDebugLog("EQUIP", "Inventory UI clicked: " .. wName)
-                else
-                    pushDebugLog("EQUIP", "Inventory UI already equipped: " .. wName)
+                local pwr = entry.LayoutOrder
+                if pwr <= 0 then
+                    pwr = getToolPowerScore(entry.Name)
                 end
-                return true
+                DYNAMIC_POWER[string.lower(entry.Name)] = pwr
+                if pwr > bestPwr then
+                    bestPwr = pwr
+                    bestName = entry.Name
+                    bestBtn = btn
+                end
             end
         end
+    end
+
+    if bestName then
+        if bestBtn then
+            if weightEquipRemote then
+                pcall(function() weightEquipRemote:FireServer(bestName) end)
+            end
+            fireGuiButtonSignals(bestBtn)
+            toolCacheDirty = true
+            pushDebugLog("EQUIP", "Inventory UI clicked: " .. bestName .. " (pwr=" .. tostring(bestPwr) .. ")")
+        else
+            pushDebugLog("EQUIP", "Inventory UI already equipped: " .. bestName .. " (pwr=" .. tostring(bestPwr) .. ")")
+        end
+        return true
     end
 
     return false
@@ -754,10 +781,10 @@ local function stepAutoLift()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum or hum.Health <= 0 then return end
 
-    local equippedTool, equippedRank = getEquippedWeightTool(char)
-    local backpackTool, backpackRank = getBackpackWeightTool()
+    local equippedTool, equippedScore = getEquippedWeightTool(char)
+    local backpackTool, backpackScore = getBackpackWeightTool()
 
-    if backpackTool and backpackRank < equippedRank then
+    if backpackTool and backpackScore > equippedScore then
         cachedEquippedTool = nil
         toolCacheDirty = true
         setActiveWeightLabel(backpackTool.Name .. " (EQUIPPING)")
@@ -946,7 +973,7 @@ task.spawn(function()
 end)
 
 -- =====================================================================
--- GYM TELEPORT & VISUAL-STRIP (GINGERBREADGYM + BEACH GYM)
+-- GYM TELEPORT & VISUAL-STRIP
 -- =====================================================================
 local function getGymTargetCFrame(gymObj, char)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1576,13 +1603,7 @@ local function runSnapshotDiagnostics()
             if entry:IsA("GuiObject") then
                 local unlocked, btn = isWeightEntryUnlocked(entry)
                 if unlocked then
-                    local txts = {}
-                    for _, d in ipairs(entry:GetDescendants()) do
-                        if d:IsA("TextLabel") and d.Text ~= "" and d.Name ~= "Title" then
-                            table.insert(txts, d.Text)
-                        end
-                    end
-                    table.insert(wList, string.format("%s(lo=%d%s)[%s]", entry.Name, entry.LayoutOrder, btn == nil and ",EQ" or "", table.concat(txts, "/")))
+                    table.insert(wList, string.format("%s(lo=%d%s)", entry.Name, entry.LayoutOrder, btn == nil and ",EQ" or ""))
                 end
             end
         end
