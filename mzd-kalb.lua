@@ -1597,25 +1597,55 @@ local function runSnapshotDiagnostics()
     local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
     pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
 
+local function runSnapshotDiagnostics()
+    local hud = pGui:FindFirstChild("HUD")
+    local bl = hud and hud:FindFirstChild("BottomLeft")
+    local curKickTxt = "?"
+    if bl then
+        for _, d in ipairs(bl:GetDescendants()) do
+            if d:IsA("TextLabel") and string.find(d.Text, "Kick Power", 1, true) then
+                curKickTxt = d.Text
+                break
+            end
+        end
+    end
+    if not startPowerText and curKickTxt ~= "?" then
+        startPowerText = curKickTxt
+        startPowerTick = tick()
+    end
+    local elapsed = startPowerTick and math.floor(tick() - startPowerTick) or 0
+    pushDebugLog("POWER", "Start=" .. tostring(startPowerText) .. " -> Nu=" .. curKickTxt .. " (" .. elapsed .. "s) | FPS=" .. TARGET_FPS)
+
     if getgc then
         pcall(function()
             local hits, seen = {}, {}
             for _, obj in ipairs(getgc(true)) do
                 if type(obj) == "table" then
-                    for k, v in next, obj do
-                        if type(k) == "string" and type(v) == "number" and v >= 1e14 and v <= 1e17 then
-                            local tag = k .. "=" .. string.format("%.0f", v)
-                            if not seen[tag] then
-                                seen[tag] = true
-                                table.insert(hits, tag)
-                                if #hits >= 6 then break end
+                    if rawget(obj, "Ascension") ~= nil or rawget(obj, "SnowPoints") ~= nil then
+                        for k, v in next, obj do
+                            if type(v) == "number" and v >= 1e11 then
+                                local tag = tostring(k) .. "=" .. string.format("%.0f", v)
+                                if not seen[tag] then seen[tag] = true; table.insert(hits, tag) end
+                            elseif type(v) == "table" then
+                                for sk, sv in next, v do
+                                    if type(sv) == "number" and sv >= 1e11 then
+                                        local tag = tostring(k) .. "." .. tostring(sk) .. "=" .. string.format("%.0f", sv)
+                                        if not seen[tag] then seen[tag] = true; table.insert(hits, tag) end
+                                    end
+                                end
                             end
                         end
                     end
+                    for k, v in next, obj do
+                        if type(k) == "string" and type(v) == "number" and v >= 1.5e15 and v <= 9e15 then
+                            local tag = k .. "=" .. string.format("%.0f", v)
+                            if not seen[tag] then seen[tag] = true; table.insert(hits, tag) end
+                        end
+                    end
                 end
-                if #hits >= 6 then break end
+                if #hits >= 8 then break end
             end
-            pushDebugLog("EXACT", #hits > 0 and table.concat(hits, " | ") or "Geen raw 1e14-1e17 gevonden")
+            pushDebugLog("EXACT", #hits > 0 and table.concat(hits, " | ") or "Geen 2.6Q raw gevonden")
         end)
     end
 
